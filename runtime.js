@@ -170,6 +170,8 @@
   var refetchSoon = null;
   function scheduleRefetch() { clearTimeout(refetchSoon); refetchSoon = setTimeout(refetchWatchers, 50); }
   function cal(op, a) {
+    // events made earlier through Claude's calendar connector carry the plain event id; Apps Script wants the iCal id
+    if (a.eventId && String(a.eventId).indexOf('@') < 0) a = Object.assign({}, a, { eventId: a.eventId + '@google.com' });
     var ev = { summary: a.summary, description: a.description, startTime: a.startTime, endTime: a.endTime, allDay: a.allDay, colorId: a.colorId, location: a.location, eventId: a.eventId };
     return post({ action: 'cal', op: op, event: ev }).then(function (j) { return { payload: { id: j.id } }; });
   }
