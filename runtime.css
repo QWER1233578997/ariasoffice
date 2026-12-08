@@ -1,0 +1,9 @@
+#netpill{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 8px);z-index:9000;background:#2A2427;color:#fff;border:1px solid #5A2A43;border-radius:999px;padding:6px 14px;font:600 12px/1.3 Montserrat,system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);cursor:pointer;max-width:90vw;text-align:center}
+#setup{position:fixed;inset:0;z-index:10000;background:#0B0A0B;color:#fff;display:grid;place-items:center;padding:24px;font-family:Montserrat,system-ui,sans-serif}
+#setup .box{width:100%;max-width:360px;display:flex;flex-direction:column;gap:12px;text-align:center}
+#setup img{width:170px;margin:0 auto}
+#setup .sw{letter-spacing:.5em;font-weight:700;font-size:13px;margin:-4px 0 12px;color:#CFC4C9}
+#setup p{margin:8px 0 0;color:#CFC4C9;font-size:15px}
+#setup input{padding:14px;border-radius:12px;border:1px solid #3F373B;background:#1C181A;color:#fff;font:inherit;font-size:16px}
+#setup button{margin-top:10px;padding:15px;border-radius:12px;border:0;background:#D43882;color:#fff;font:700 16px Montserrat,system-ui,sans-serif}
+#setup small{color:#F5C46E;min-height:1.2em}
