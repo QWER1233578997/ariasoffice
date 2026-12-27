@@ -338,6 +338,8 @@ button.item:hover{background:var(--surface2)}
 .bkrow .date{width:52px;border-radius:14px;text-align:center;padding:6px 0;font-weight:800;line-height:1.1}
 .bkrow.confirmed .date{background:var(--accent);color:var(--on-accent)}
 .bkrow.tentative .date{background:var(--surface);color:var(--booth);border:1.5px dashed var(--booth)}
+.bkrow.undated{border:1.5px solid var(--line)}
+.bkrow.undated .date{background:var(--surface2);color:var(--fg)}
 .bkrow .date small{display:block;font-size:.62rem;letter-spacing:.1em;text-transform:uppercase;font-weight:700}
 .bkpill{display:inline-block;font-size:.68rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;padding:3px 9px;border-radius:99px}
 .bkpill.confirmed{background:var(--accent);color:var(--on-accent)}
@@ -870,6 +872,11 @@ function syncBar(){
 function jobs(){
   return S.docs.filter(d=>(d.type==='quote'&&d.status!=='invoiced') || d.type==='invoice').filter(d=>d.eventDate);
 }
+/* invoices and open quotes saved without an event date: listed under the calendar so they are not forgotten */
+function undated(){
+  return S.docs.filter(d=>((d.type==='quote'&&d.status!=='invoiced') || d.type==='invoice') && !d.eventDate && !d.noEvent)
+    .sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+}
 function bookingOf(d){
   if(d.booking==='confirmed'||d.booking==='tentative') return d.booking;
   return d.type==='invoice' && paidOn(d)>0 ? 'confirmed' : 'tentative';
@@ -1077,15 +1084,25 @@ function vCal(){
     cells += `<button class="day ${dt.getMonth()!==m-1?'out':''} ${key===today?'today':''} ${key===calSel?'sel':''}" data-day="${key}" aria-label="${key}${evs.length?', '+evs.length+' bookings':''}"><span class="dn">${dt.getDate()}</span>${evs.slice(0,2).map(d=>`<span class="ev ${bookingOf(d)}">${esc((client(d.clientId).name||'').split(' ')[0])}</span>`).join('')}${evs.length>2?`<span class="ev" style="color:var(--muted)">+${evs.length-2}</span>`:''}</button>`; }
   const list = (calSel ? (byDay[calSel]||[]) : all.filter(d=>d.eventDate.startsWith(calMonth))).sort((a,b)=>a.eventDate.localeCompare(b.eventDate));
   const title = first.toLocaleDateString('en-US',{month:'long', year:'numeric'});
+  const und = undated();
   return `<div class="top"><div><h1>Bookings</h1></div><button class="btn primary" data-act="newPick">+ New</button></div>
     ${syncBar()}
     <div class="card"><div class="calhd"><h2>${title}</h2><div class="calnav"><button data-calm="-1" aria-label="Previous month">‹</button><button data-calm="0" aria-label="This month" style="width:auto;padding:0 12px;font-size:.8rem">Today</button><button data-calm="1" aria-label="Next month">›</button></div></div>
       <div class="row" style="justify-content:space-between;margin:8px 0 12px"><div class="legend"><span><i class="lg-c"></i>Confirmed</span><span><i class="lg-t"></i>Tentative</span></div>${mcpRef && gc.state!=='nosync' ? `<button class="btn sm" data-act="gSyncAll">${icons.cal} Sync all</button>` : ''}</div>${gc.state==='nosync' ? `<div class="src warn" style="margin-bottom:10px"><span class="dot"></span><span>${esc(gc.msg)}</span><button class="btn sm" data-act="gRetry">Try again</button></div>` : ''}
       <div class="cal">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=>`<div class="dow">${d}</div>`).join('')}${cells}</div></div>
     <div class="sec-h">${calSel?fmtDate(calSel):title} <span class="cnt">${list.length}</span>${calSel?'<span class="sp"></span><button class="btn sm ghost" data-day="">Show whole month</button>':''}</div>
-    ${list.map(bkRow).join('') || `<div class="card empty"><p class="sub">No bookings ${calSel?'on this day':'this month'}.</p></div>`}`;
+    ${list.map(bkRow).join('') || `<div class="card empty"><p class="sub">No bookings ${calSel?'on this day':'this month'}.</p></div>`}
+    ${und.length ? `<div class="sec-h">No event date yet <span class="cnt">${und.length}</span></div>${und.map(undatedRow).join('')}` : ''}`;
 }
 function gcButton(d){ return (mcpRef && gc.state!=='nosync') ? `<button class="btn sm" data-gsync="${d.id}">${icons.cal} ${d.gcal&&d.gcal.id?'✓ Google':'Google Calendar'}</button>` : `<a class="btn sm" href="${gcalLink(d)}" target="_blank" rel="noopener">${icons.cal} Google Calendar</a>`; }
+function undatedRow(d){
+  return `<div class="bkrow undated"><div class="date"><small>Date</small>?</div>
+    <div style="min-width:0;display:flex;flex-direction:column;gap:6px">
+      <b>${esc(client(d.clientId).name)}</b>
+      <div class="sub">${esc(d.eventName||d.catName)} · ${esc(d.number)} · ${M0(totals(d).total, curOf(d))}</div>
+      <div class="row" style="gap:8px"><button class="btn sm primary" data-act="addDate" data-id="${d.id}">Add date</button><button class="btn sm" data-act="noEvent" data-id="${d.id}">Not an event</button><button class="btn sm ghost" data-doc="${d.id}">Open</button></div>
+    </div></div>`;
+}
 function bkRow(d){
   const st = bookingOf(d); const dt = new Date(d.eventDate+'T00:00:00'); const c = client(d.clientId);
   return `<div class="bkrow ${st}"><div class="date"><small>${dt.toLocaleDateString('en-US',{month:'short'})}</small>${dt.getDate()}</div>
@@ -1500,6 +1517,13 @@ function editDatesSheet(d){
     <div class="row"><button class="btn primary" data-act="saveDates">Save</button><button class="btn ghost" data-act="closeOv2">Cancel</button></div>`);
   sheet.doc = d;
 }
+function noDateSheet(){
+  sheet(`<h2>When is the event?</h2><p class="sub" style="margin:0">Without a date it won’t show on the calendar.</p>
+    <div class="grid2"><div class="field"><label class="label" for="n-ev">Event date</label><input id="n-ev" type="date"></div>
+    <div class="field"><label class="label" for="n-time">Start time</label><input id="n-time" type="time"></div></div>
+    <div class="row"><button class="btn primary" data-act="wSaveDate">Save with date</button><button class="btn" data-act="wSaveNoDate">Save without a date</button></div>`);
+}
+function saveNew(){ const d=draftDoc(); d.id=newId(); stamp(d); S.docs.push(d); saveDoc(d); resetW(); if(d.eventDate && mcpRef && gc.state!=='nosync') gSync(d, true); toast(d.type==='invoice' ? `Invoice ${d.number} saved` : `Quotation ${d.number} saved as draft`); go('doc',{id:d.id}); }
 function confirmSheet(title, body, act, label){ sheet(`<h2>${title}</h2><p class="sub" style="margin:0">${body}</p><div class="row"><button class="btn danger" data-act="${act}">${label}</button><button class="btn ghost" data-act="closeOv2">Cancel</button></div>`); }
 function sheet(html){ $('#layer').innerHTML = `<div class="ov" data-act="closeOv"><div class="sheet" role="dialog" aria-modal="true">${html}</div></div>`; }
 function closeSheet(){ $('#layer').innerHTML=''; }
@@ -1610,7 +1634,11 @@ document.addEventListener('click', async e=>{
     case 'wNext': W.step=Math.min(5,W.step+1); render(); window.scrollTo(0,0); break;
     case 'wBack': W.step=Math.max(0,W.step-1); render(); break;
     case 'cancelNew': resetW(); go('home'); break;
-    case 'wSave': { const d=draftDoc(); d.id=newId(); stamp(d); S.docs.push(d); saveDoc(d); resetW(); if(d.eventDate && mcpRef && gc.state!=='nosync') gSync(d, true); toast(d.type==='invoice' ? `Invoice ${d.number} saved` : `Quotation ${d.number} saved as draft`); go('doc',{id:d.id}); break; }
+    case 'wSave': if(!W.eventDate) noDateSheet(); else saveNew(); break;
+    case 'wSaveDate': { const ev=$('#n-ev').value; if(!ev){ toast('Pick the event date'); break; } W.eventDate=ev; W.eventTime=$('#n-time').value; closeSheet(); saveNew(); break; }
+    case 'wSaveNoDate': closeSheet(); saveNew(); break;
+    case 'addDate': { const d=docById(t.dataset.id); if(d) editDatesSheet(d); break; }
+    case 'noEvent': { const d=docById(t.dataset.id); if(d){ d.noEvent=true; saveDoc(d); toast('Taken off this list'); render(); } break; }
     case 'share': shareSheet(cur); break;
     case 'editDates': editDatesSheet(cur); break;
     case 'editDoc': startEdit(cur); break;
@@ -1624,7 +1652,7 @@ document.addEventListener('click', async e=>{
       if(d.gcal && d.gcal.id){ if(ev) gSync(d, true); else { gRemove(d); d.gcal=null; saveDoc(d); } } else if(ev && !hadEv && mcpRef && gc.state!=='nosync') gSync(d, true);
       break; }
     case 'rmBooking': sheet.doc=cur; confirmSheet('Remove this event?', `The event date comes off ${esc(cur.number)} and it leaves the calendar${cur.gcal&&cur.gcal.id?' and Google Calendar':''}. The document itself stays.`, 'rmBookingYes', 'Remove event'); break;
-    case 'rmBookingYes': { const d=sheet.doc; closeSheet(); await gRemove(d); d.eventDate=''; d.eventTime=''; delete d.booking; d.gcal=null; saveDoc(d); toast('Event removed'); render(); break; }
+    case 'rmBookingYes': { const d=sheet.doc; closeSheet(); await gRemove(d); d.eventDate=''; d.eventTime=''; d.noEvent=true; delete d.booking; d.gcal=null; saveDoc(d); toast('Event removed'); render(); break; }
     case 'delDoc': { sheet.doc=cur; const rs = cur.type==='invoice' ? S.docs.filter(r=>r.type==='receipt'&&r.invoiceId===cur.id) : [];
       confirmSheet(`Delete ${esc(cur.number)}?`, `This can’t be undone.${rs.length?` Its ${rs.length} receipt${rs.length>1?'s':''} will be deleted too.`:''}${cur.gcal&&cur.gcal.id?' Its Google Calendar event is removed.':''}`, 'delDocYes', 'Delete'); break; }
     case 'delDocYes': { const d=sheet.doc; closeSheet(); const rs = d.type==='invoice' ? S.docs.filter(r=>r.type==='receipt'&&r.invoiceId===d.id) : [];
