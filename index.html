@@ -1385,15 +1385,6 @@ function draftDoc(){ const c=wCat(); return {id:'draft', type:W.kind, number:nex
 function confirmNote(d){ const n = (d.items||[]).filter(i=>i.confirm).length; return n ? `<div class="src warn"><span class="dot"></span><span>${n===1?'One price':n+' prices'} on this document ${n===1?'is':'are'} not confirmed in the sheet yet.</span></div>` : ''; }
 
 /* ---------- branded document ---------- */
-function terms(d, base){
-  const P = S.policies;
-  if(d.type==='quote'){
-    const bal = base.dept==='booth' ? P['Balance (booths)'] : (/quince|15/i.test(base.catName) ? P['Balance (quince)'] : '');
-    return ['Valid for 15 days.', P['Deposit'], bal].filter(Boolean).join(' · ');
-  }
-  if(d.type==='invoice') return 'Payment to Edgar Arias · Atlantic Bank · Acct # 211549047';
-  return 'Thank you for your payment.';
-}
 function paperHTML(d, fixed){
   const isR = d.type==='receipt'; const base = isR ? docById(d.invoiceId) : d;
   const c = client(base.clientId); const t = totals(base); const P = S.policies;
