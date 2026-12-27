@@ -350,6 +350,9 @@ button.item:hover{background:var(--surface2)}
   .cal .day{min-height:52px}
   .ev{font-size:.55rem}
 }
+.bkgap{display:flex;flex-direction:column;gap:12px;margin-top:12px}
+.card.bkgap{margin-top:0}
+.bkview a{color:var(--accent-text);font-weight:600;text-decoration:none}
 .bkrow .sub a{color:var(--accent);font-weight:600;text-decoration:none}
 .btn.danger{background:#B3261E;color:#fff;border-color:#B3261E}
 .btn.dangerline{color:#B3261E;border-color:#E8B4B0}
@@ -492,7 +495,7 @@ a{color:var(--accent-text)}
   <main><div class="wrap view" id="main"></div></main>
 </div>
 <nav class="bottom" id="bottomnav"></nav>
-<button class="fab" data-act="newPick" aria-label="New quotation, invoice or service"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+<button class="fab" data-act="newPick" aria-label="New quotation, invoice, booking or service"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
 <div id="splash" aria-hidden="true"><img src="assets/arias-mark.png" alt=""><div class="sw">OFFICE</div><div class="sbar"><i></i></div></div>
 <div id="layer"></div>
 
@@ -627,7 +630,7 @@ const S = {
   policies: policyMap(SNAP_POLICIES),
   conflicts: SNAP_CONFLICTS,
   source:{ live:false, state:'connecting', storedAt:null, msg:'' },
-  clients:[], docs:[],
+  clients:[], docs:[], bookings:[],
   sync:{ state:'connecting', msg:'' }
 };
 const EXAMPLE_CLIENTS = [
@@ -668,7 +671,7 @@ seedR(14,'i8',225,'Cash','2026-11-20');
 }
 
 /* ---------- money helpers ---------- */
-const docById = id => S.docs.find(d=>d.id===id);
+const docById = id => S.docs.find(d=>d.id===id) || S.bookings.find(d=>d.id===id);
 const client = id => S.clients.find(c=>c.id===id) || {name:'—'};
 function totals(d){ const sub=d.items.reduce((a,i)=>a+i.qty*i.price,0); const disc=d.discount||0; const base=sub-disc; const gst=(d.gst!==false)? base*S.settings.gstRate/100 : 0; return {sub,disc,gst,total:base+gst}; }
 function paidOn(inv){ return S.docs.filter(r=>r.type==='receipt'&&r.invoiceId===inv.id).reduce((a,r)=>a+r.amount,0); }
@@ -829,7 +832,8 @@ function newId(col){ try{ if(db) return db.collection(col||'docs').doc().id; }ca
 function stamp(o){ o.createdAt = new Date().toISOString(); if(myId) o.createdBy = myId; }
 function writeFail(e){ const c = e && e.code;
   toast(c==='permission_denied' ? 'This phone isn’t connected. Open the setup link again.' : c==='quota_exceeded' ? 'Storage is full. Ask Edgar to archive old documents.' : 'Could not save just now. Check the connection and try again.'); }
-function saveDoc(d){ if(!db) return Promise.resolve(); return db.collection('docs').doc(d.id).set(strip(d)).catch(writeFail); }
+const colOf = d => d.type==='booking' ? 'bookings' : 'docs';
+function saveDoc(d){ if(!db) return Promise.resolve(); return db.collection(colOf(d)).doc(d.id).set(strip(d)).catch(writeFail); }
 function saveClient(c){ if(!db) return Promise.resolve(); return db.collection('clients').doc(c.id).set(strip(c)).catch(writeFail); }
 const KIND = {quote:'Quotation', invoice:'Invoice', receipt:'Receipt'};
 async function resolveNames(ids){ if(!userApi) return; const need = ids.filter(id=>id && !(id in names)); if(!need.length) return;
@@ -855,6 +859,14 @@ async function connectDb(){
     rebuildCatalog(); softRender();
     if(S.source.live && pendingOv().length) pushPending(false);
   }, ()=>{});
+  let firstBk = true;
+  db.collection('bookings').onSnapshot(snap=>{
+    S.bookings = snap.docs.map(x=>({...x.data(), id:x.id}));
+    if(!firstBk) snap.docChanges().forEach(ch=>{ const d = ch.doc.data(); if(ch.type==='added' && !ch.doc.metadata.hasPendingWrites && d && d.createdBy!==myId) toast(`Booking for ${fmtDate(d.eventDate)} added by ${who(d.createdBy)}`); });
+    if(!snap.metadata.fromCache) firstBk = false;
+    resolveNames([...new Set(S.bookings.map(d=>d.createdBy))]);
+    softRender();
+  }, ()=>{});
   db.collection('clients').onSnapshot(snap=>{
     S.clients = snap.docs.map(x=>({...x.data(), id:x.id})).sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
     softRender();
@@ -868,10 +880,14 @@ function syncBar(){
   return `<div class="src warn"><span class="dot"></span><span>Preview only. Not saved.</span></div>`;
 }
 
-/* ---------- bookings: every job with an event date is a booking, tentative or confirmed ---------- */
+/* ---------- bookings: every job with an event date is a booking, tentative or confirmed ----------
+   Booking-only jobs (no quotation or invoice) live in their own 'bookings' collection, so they never
+   get a document number and never count as documents or money owed. */
 function jobs(){
-  return S.docs.filter(d=>(d.type==='quote'&&d.status!=='invoiced') || d.type==='invoice').filter(d=>d.eventDate);
+  return S.docs.filter(d=>(d.type==='quote'&&d.status!=='invoiced') || d.type==='invoice').concat(S.bookings).filter(d=>d.eventDate);
 }
+const cashWhen = dept => dept==='booth' ? 'after the event' : 'after the session';
+const bkPay = d => `${d.pay==='transfer'?'Bank transfer':'Cash '+cashWhen(d.dept)}${totals(d).total>0?' · '+M0(totals(d).total, curOf(d)):''}`;
 /* invoices and open quotes saved without an event date: listed under the calendar so they are not forgotten */
 function undated(){
   return S.docs.filter(d=>((d.type==='quote'&&d.status!=='invoiced') || d.type==='invoice') && !d.eventDate && !d.noEvent)
@@ -903,7 +919,7 @@ function gcalLink(d){
     dates = `${ymd}/${n.getFullYear()}${pad(n.getMonth()+1)}${pad(n.getDate())}`;
   }
   const title = `${st==='confirmed'?'CONFIRMED':'TENTATIVE'} · ${d.eventName||d.catName} · ${c.name}`;
-  const details = `${st==='confirmed'?'Confirmed booking':'Tentative booking, not confirmed yet'}\n${pk}\n${d.number} · ${M(totals(d).total, curOf(d))}\nClient: ${c.name} ${c.phone||''}`;
+  const details = `${st==='confirmed'?'Confirmed booking':'Tentative booking, not confirmed yet'}\n${pk}\n${d.type==='booking' ? bkPay(d) : `${d.number} · ${M(totals(d).total, curOf(d))}`}\nClient: ${c.name} ${c.phone||''}${d.notes?'\n'+d.notes:''}`;
   return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text='+encodeURIComponent(title)+'&dates='+dates+'&ctz=America%2FBelize&details='+encodeURIComponent(details)+(d.location?'&location='+encodeURIComponent(d.location):'');
 }
 /* ---------- Google Calendar sync through the viewer's Google Calendar connector ----------
@@ -934,7 +950,8 @@ function gEventFields(d){
     `<b>Client:</b> ${esc(c.name||'')}`,
     c.phone ? `<b>Phone:</b> <a href="tel:${tel}">${esc(c.phone)}</a> · <a href="https://wa.me/${wa}">WhatsApp</a>` : '',
     c.email ? `<b>Email:</b> <a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '',
-    `<b>${esc(d.number)}:</b> ${M(t.total, curOf(d))}${d.type==='invoice'?` · paid ${M(pd, curOf(d))}`:''}`
+    d.type==='booking' ? `<b>Payment:</b> ${esc(bkPay(d))}` : `<b>${esc(d.number)}:</b> ${M(t.total, curOf(d))}${d.type==='invoice'?` · paid ${M(pd, curOf(d))}`:''}`,
+    d.notes ? `<b>Notes:</b> ${esc(d.notes).replace(/\n/g,'<br>')}` : ''
   ].filter(Boolean);
   return { st, allDay, start, end, tz:'America/Belize',
     title: `${st==='confirmed'?'✅':'⏳'} ${d.eventName||d.catName} · ${c.name}`,
@@ -954,6 +971,11 @@ const gErr = e => { const c = e && e.code;
     
     : c==='tool_error' ? 'Google Calendar refused the event. Use “Add to Google Calendar” for now.'
     : 'Couldn’t reach Google Calendar just now. Try again in a moment.'; };
+/* events made offline: remembered on this phone and sent to Google Calendar once it is back online */
+const GPEND = 'arias-gcal-pending';
+function gPend(){ try{ return JSON.parse(localStorage.getItem(GPEND)) || []; }catch(_){ return []; } }
+function gPendSet(id, on){ const l = gPend().filter(x=>x!==id); if(on) l.push(id); try{ localStorage.setItem(GPEND, JSON.stringify(l)); }catch(_){} }
+async function gFlush(){ if(!mcpRef || navigator.onLine===false) return; for(const id of gPend()){ const d=docById(id); if(d && d.eventDate) await gSync(d, true); else gPendSet(id, false); } }
 async function gSync(d, quiet){
   if(!d.eventDate) return;
   if(!mcpRef){ if(!quiet) toast('Not connected yet.'); return; }
@@ -963,11 +985,13 @@ async function gSync(d, quiet){
     let id = d.gcal && d.gcal.id;
     if(id){ try{ await mcpRef.callTool(GCAL, 'update_event', gInput(f, id)); }catch(e){ if(e && (e.code==='server_not_connected'||e.code==='needs_reauth'||e.code==='approval_required'||e.code==='consent_required')) throw e; id = null; } }
     if(!id){ const res = await mcpRef.callTool(GCAL, 'create_event', gInput(f)); id = gId(res.payload) || ''; }
-    delete d.gcalPending; d.gcal = {id, status: f.st, sig, cal:'primary', at: new Date().toISOString()};
+    gPendSet(d.id, false);
+    const now = docById(d.id); if(!now){ await gRemove({gcal:{id}}); return; } d = now; // edited or deleted while Google was answering
+    d.gcal = {id, status: f.st, sig, cal:'primary', at: new Date().toISOString()};
     saveDoc(d); gc.state='ok'; gc.msg='';
     if(!quiet) toast(f.st==='confirmed' ? 'In Google Calendar (pink)' : 'In Google Calendar (grey)');
     softRender();
-  }catch(e){ if(e && e.code==='offline'){ d.gcalPending=true; if(!quiet) toast(gErr(e)); return; } gc.state='nosync'; gc.msg = gErr(e); if(!quiet) toast(gc.msg); softRender(); }
+  }catch(e){ if(e && e.code==='offline'){ gPendSet(d.id, true); if(!quiet) toast(gErr(e)); return; } gc.state='nosync'; gc.msg = gErr(e); if(!quiet) toast(gc.msg); softRender(); }
 }
 async function gSyncAll(){
   const todo = jobs().filter(d=>daysUntil(d.eventDate)>=0 && !(d.gcal && d.gcal.id && d.gcal.sig===gSig(gEventFields(d))));
@@ -998,11 +1022,11 @@ const tabs = [['home','Home'],['cal','Calendar'],['docs','Documents'],['clients'
 let route = {view:'home'};
 function go(view, extra){ route = Object.assign({view}, extra||{}); render(); window.scrollTo(0,0); }
 function navHTML(){
-  const on = k => route.view===k||(k==='docs'&&route.view==='doc');
+  const on = k => route.view===k||(k==='docs'&&route.view==='doc'&&(docById(route.id)||{}).type!=='booking')||(k==='cal'&&(route.view==='booking'||(route.view==='doc'&&(docById(route.id)||{}).type==='booking')));
   $('#sidenav').innerHTML = tabs.map(([k,l])=>`<button class="${on(k)?'on':''}" data-go="${k}">${icons[k]}${l}</button>`).join('');
   const b = [['home','Home'],['cal','Calendar'],['docs','Docs'],['clients','Clients'],['catalog','Services']];
   $('#bottomnav').innerHTML = b.map(([k,l])=> `<button class="${on(k)?'on':''}" data-go="${k}">${icons[k]}${l}</button>`).join('');
-  document.body.classList.toggle('noFab', ['new','edit','doc'].includes(route.view));
+  document.body.classList.toggle('noFab', ['new','edit','doc','booking'].includes(route.view));
 }
 
 /* ---------- views ---------- */
@@ -1036,8 +1060,8 @@ function vHome(){
     return `<button class="bk ${i===0?'dark':''}" data-doc="${d.id}"><span class="ic">${icons[d.dept==='booth'?'booth':'catalog']}</span>
       <span class="nm">${esc(d.eventName||d.catName)}</span><span class="sub" style="color:inherit;opacity:.75">${esc(client(d.clientId).name)}</span>
       <span class="chipo">${st==='confirmed'?'Confirmed':'Tentative'}</span>
-      <span class="prog"><i style="width:${t?Math.min(100,pd/t*100):0}%"></i></span>
-      <span class="left">${dd===0?'Today':dd===1?'Tomorrow':dd+' days left'} · ${t?Math.round(pd/t*100):0}% paid</span></button>`; };
+      ${d.type==='booking'?'':`<span class="prog"><i style="width:${t?Math.min(100,pd/t*100):0}%"></i></span>`}
+      <span class="left">${dd===0?'Today':dd===1?'Tomorrow':dd+' days left'} · ${d.type==='booking'?(d.pay==='transfer'?'Bank transfer':'Cash after'):`${t?Math.round(pd/t*100):0}% paid`}</span></button>`; };
   const tlRow = d => { const dd=daysUntil(d.eventDate), st=bookingOf(d); const wk = dd>=14;
     return `<button class="tl ${st}" data-doc="${d.id}"><span class="ic">${d.dept==='booth'?'BOOTH':'PHOTO'}</span>
       <span style="min-width:0"><span class="t" style="display:block">${esc(client(d.clientId).name)}</span><span class="s" style="display:block">${esc(d.eventName||d.catName)} · ${st==='confirmed'?'Confirmed':'Tentative'}</span></span>
@@ -1109,7 +1133,7 @@ function bkRow(d){
     <div style="min-width:0;display:flex;flex-direction:column;gap:6px">
       <div class="row" style="justify-content:space-between;gap:8px"><b>${esc(d.eventName||d.catName)}</b><span class="bkpill ${st}">${st==='confirmed'?'Confirmed':'Tentative'}</span></div>
       <div class="sub">${esc(c.name)}${c.phone?` · <a href="tel:${esc(c.phone.replace(/[^\d+]/g,''))}">${esc(c.phone)}</a>`:''}${d.eventTime?' · '+esc(d.eventTime):''}${d.location?' · '+esc(d.location):''}</div>
-      <div class="sub">${d.number} · ${M0(totals(d).total, curOf(d))}${d.type==='invoice'?' · '+M0(paidOn(d),curOf(d))+' paid':''}</div>
+      <div class="sub">${d.type==='booking'?esc(bkPay(d)):d.number+' · '+M0(totals(d).total, curOf(d))}${d.type==='invoice'?' · '+M0(paidOn(d),curOf(d))+' paid':''}</div>
       <div class="row" style="gap:8px">${st==='tentative'?`<button class="btn sm primary" data-bk="confirmed" data-id="${d.id}">Confirm booking</button>`:`<button class="btn sm" data-bk="tentative" data-id="${d.id}">Mark tentative</button>`}
         ${gcButton(d)}<button class="btn sm ghost" data-doc="${d.id}">Open</button></div>${gBadge(d)}
     </div></div>`;
@@ -1126,11 +1150,11 @@ function vDocs(){
 function vClients(){
   return `<div class="top"><div><h1>Clients</h1><p>${S.clients.length} clients</p></div><button class="btn primary" data-act="addClient">+ Add client</button></div>
    ${S.clients.length?'':'<div class="card empty"><p class="sub">No clients yet.</p></div>'}<div class="card" style="padding:6px 14px" ${S.clients.length?'':'hidden'}><div class="list">${S.clients.map(c=>{
-     const ds = S.docs.filter(d=>d.clientId===c.id); const owed = ds.filter(d=>d.type==='invoice').reduce((a,i)=>a+toBZ(Math.max(0,totals(i).total-paidOn(i)),curOf(i)),0);
+     const ds = S.docs.filter(d=>d.clientId===c.id), nb = S.bookings.filter(d=>d.clientId===c.id).length; const owed = ds.filter(d=>d.type==='invoice').reduce((a,i)=>a+toBZ(Math.max(0,totals(i).total-paidOn(i)),curOf(i)),0);
      const initials = c.name.split(/\s+/).filter(w=>/^[A-ZÁÉÍÓÚ]/.test(w)).slice(0,2).map(w=>w[0]).join('');
      return `<div class="item"><div class="ico" style="background:var(--surface2);color:var(--fg)">${esc(initials)}</div>
       <div style="min-width:0"><div class="t">${esc(c.name)}</div><div class="s">${esc(c.phone)} · ${esc(c.email)}</div></div>
-      <div class="r"><div class="amt">${owed?Q0(owed):'—'}</div><span class="sub">${owed?'owes':ds.length+' docs'}</span></div><button class="icon-x" data-act="delClient" data-id="${c.id}" aria-label="Delete ${esc(c.name)}">×</button></div>`;}).join('')}</div></div>`;
+      <div class="r"><div class="amt">${owed?Q0(owed):'—'}</div><span class="sub">${owed?'owes':!ds.length&&nb?nb+(nb===1?' booking':' bookings'):ds.length+' docs'}</span></div><button class="icon-x" data-act="delClient" data-id="${c.id}" aria-label="Delete ${esc(c.name)}">×</button></div>`;}).join('')}</div></div>`;
 }
 function priceCell(x){
   if(x.price===null) return '<span class="sub">No price yet</span>';
@@ -1474,7 +1498,7 @@ function printDoc(d){
 
 /* ---------- document detail ---------- */
 function vDoc(){
-  const d = docById(route.id); if(!d) return vDocs(); loadLibs().catch(()=>{});
+  const d = docById(route.id); if(!d) return vDocs(); if(d.type==='booking') return vBooking(d); loadLibs().catch(()=>{});
   const st = status(d); const kindEn = {quote:'Quotation', invoice:'Invoice', receipt:'Receipt'}[d.type];
   let acts = '';
   if(d.type==='quote'){
@@ -1506,8 +1530,69 @@ function vDoc(){
     <div class="actions">${acts}</div>${bk}${tl}${pays}${d.type==='quote'&&st==='draft'?confirmNote(d):''}${paperHTML(d)}`;
 }
 
+/* ---------- booking only: on the calendar, no quotation, invoice or receipt ---------- */
+let B = null;
+function startBooking(d){
+  if(d){ const it=(d.items||[])[0]||{}; B = {id:d.id, clientId:d.clientId, name:'', phone:'', email:'', dept:d.dept, pkg:it.code||'', price:it.price?String(it.price):'', currency:curOf(d), pay:d.pay||'cash', booking:bookingOf(d), eventName:d.eventName||'', eventDate:d.eventDate||'', eventTime:d.eventTime||'', location:d.location||'', notes:d.notes||'', was:it}; }
+  else B = {id:null, clientId:'', name:'', phone:'', email:'', dept:homeDept, pkg:'', price:'', currency:'BZD', pay:'cash', booking:'confirmed', eventName:'', eventDate:(route.view==='cal'&&calSel)||'', eventTime:'', location:'', notes:'', was:null};
+  go('booking', {id:B.id});
+}
+const segBtn = (f, v, b, sub) => `<button class="${B[f]===v?'on':''}" aria-pressed="${B[f]===v}" data-act="bkSet" data-f="${f}" data-v="${v}"><b>${b}</b>${sub?`<span>${sub}</span>`:''}</button>`;
+function vBkForm(){
+  if(!B) return vCal();
+  const C = S.catalog[B.dept]; const gone = B.pkg && !findPkg(B.dept, B.pkg).p;
+  const inp = (f, label, attrs) => `<div class="field"><label class="label" for="b-${f}">${label}</label><input id="b-${f}" data-b="${f}" value="${esc(B[f])}" ${attrs||''}></div>`;
+  return `<div class="top"><div><button class="btn sm ghost" data-act="bkCancel" style="padding-left:0">← Cancel</button><h1>${B.id?'Edit booking':'New booking'}</h1></div></div>
+    <div class="card"><div class="field"><label class="label" for="b-clientId">Client</label><select id="b-clientId" data-b="clientId"><option value="">+ New client</option>${S.clients.map(c=>`<option value="${esc(c.id)}" ${c.id===B.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
+      ${B.clientId?'':`<div class="bkgap">${inp('name','Name','placeholder="Full name or family" autocomplete="off"')}<div class="grid2">${inp('phone','WhatsApp / phone','placeholder="+501 ..." inputmode="tel" autocomplete="off"')}${inp('email','Email','inputmode="email" autocomplete="off"')}</div></div>`}</div>
+    <div class="card"><div class="seg" role="group" aria-label="Department">${segBtn('dept','photo','Photography')}${segBtn('dept','booth','Photo Booth')}</div>
+      <div class="bkgap"><div class="field"><label class="label" for="b-pkg">Service</label><select id="b-pkg" data-b="pkg"><option value="">Choose a service (optional)</option>${gone?`<option value="${esc(B.pkg)}" selected>${esc((B.was||{}).desc||B.pkg)}</option>`:''}${C.cats.map(c=>`<optgroup label="${esc(c.name)}">${c.pkgs.map(p=>`<option value="${esc(p.id)}" ${p.id===B.pkg?'selected':''}>${esc(p.name)}${p.price!==null?' · '+M0(p.price,B.currency):''}</option>`).join('')}</optgroup>`).join('')}</select></div>
+      ${inp('eventName','Event name','placeholder="e.g. Family session"')}
+      <div class="grid2">${inp('eventDate','Event date','type="date"')}${inp('eventTime','Start time','type="time"')}</div>
+      ${inp('location','Venue','placeholder="e.g. San Ignacio Resort"')}</div></div>
+    <div class="card"><div class="label" style="margin-bottom:8px">Payment</div><div class="seg" role="group" aria-label="Payment">${segBtn('pay','cash','Cash',cashWhen(B.dept).replace(/^a/,'A'))}${segBtn('pay','transfer','Bank transfer')}</div>
+      <div class="bkgap"><div class="grid2">${inp('price','Price (optional)','inputmode="decimal" placeholder="0"')}<div class="field"><label class="label" for="b-currency">Currency</label><select id="b-currency" data-b="currency"><option value="BZD" ${B.currency!=='USD'?'selected':''}>BZ$ · Local</option><option value="USD" ${B.currency==='USD'?'selected':''}>US$ · Foreign guest</option></select></div></div>
+      <div class="field"><label class="label" for="b-notes">Notes</label><textarea id="b-notes" data-b="notes" rows="3">${esc(B.notes)}</textarea></div></div></div>
+    <div class="card"><div class="seg" role="group" aria-label="Booking status" style="margin:0">${segBtn('booking','confirmed','Confirmed')}${segBtn('booking','tentative','Tentative')}</div></div>
+    <button class="btn primary" data-act="bkSave" style="width:100%">${B.id?'Save changes':'Save booking'}</button>`;
+}
+function bkField(t){
+  const f=t.dataset.b; if(!B || !f) return; B[f] = f==='price' ? t.value.replace(/[^\d.]/g,'') : t.value;
+  if(t.tagName!=='SELECT') return;
+  if(f==='pkg'){ const {p}=findPkg(B.dept,B.pkg); if(p) B.price = p.price!==null ? String(p.price) : ''; }
+  t.blur(); const y=window.scrollY; render(); window.scrollTo(0,y);
+}
+function bkSave(){
+  if(!B.clientId && !B.name.trim()){ toast('Add the client’s name first'); $('#b-name').focus(); return; }
+  if(!B.eventDate){ toast('Pick the event date'); $('#b-eventDate').focus(); return; }
+  const old = B.id ? docById(B.id) : null;
+  if(B.id && !old){ B=null; toast('This booking was deleted on the other phone'); return go('cal'); }
+  if(!B.clientId){ const c={id:newId('clients'), name:B.name.trim(), phone:B.phone.trim(), email:B.email.trim()}; stamp(c); S.clients.unshift(c); saveClient(c); B.clientId=c.id; }
+  const {c,p} = findPkg(B.dept, B.pkg); const keep = B.pkg && !p ? B.was : null; const dn = B.dept==='booth'?'Photo Booth':'Photography';
+  const d = old ? {...old} : {id:newId('bookings'), type:'booking', date:today};
+  Object.assign(d, {clientId:B.clientId, dept:B.dept, catName:c?c.name:keep?old.catName:dn, currency:B.currency, gst:false, discount:0, pay:B.pay, booking:B.booking,
+    eventDate:B.eventDate, eventTime:B.eventTime, location:B.location.trim(), notes:B.notes.trim(),
+    items:[{desc:p?`${c.name} · ${p.name}`:keep?keep.desc:'', code:B.pkg, qty:1, price:parseFloat(B.price)||0}]});
+  d.eventName = B.eventName.trim() || d.catName;
+  if(old){ d.editedAt=new Date().toISOString(); if(myId) d.editedBy=myId; S.bookings=S.bookings.map(x=>x.id===d.id?d:x); } else { stamp(d); S.bookings.push(d); }
+  B=null; saveDoc(d); toast(old?'Booking updated':'Booking saved to the calendar');
+  calMonth=d.eventDate.slice(0,7); calSel=d.eventDate; go('cal');
+  if(mcpRef && gc.state!=='nosync') gSync(d, true);
+}
+function vBooking(d){
+  const c=client(d.clientId), st=bookingOf(d), it=(d.items||[])[0]||{}; const tel=(c.phone||'').replace(/[^\d+]/g,'');
+  const row = (l, v) => v ? `<div><div class="label">${l}</div><div style="overflow-wrap:anywhere">${v}</div></div>` : '';
+  return `<div class="top"><div><button class="btn sm ghost" data-go="cal" style="padding-left:0">← Calendar</button><h1>${esc(d.eventName||d.catName)}</h1><p><span class="bkpill ${st}">${st==='confirmed'?'Confirmed booking':'Tentative booking'}</span></p></div></div>
+    <div class="actions"><button class="btn primary" data-act="bkEdit">Edit</button>${st==='tentative'?`<button class="btn" data-bk="confirmed" data-id="${d.id}">Confirm booking</button>`:`<button class="btn" data-bk="tentative" data-id="${d.id}">Mark tentative</button>`}${gcButton(d)}<button class="btn dangerline" data-act="bkDel">Delete</button></div>
+    <div class="card bkgap bkview">${row('Client', esc(c.name))}
+      ${row('Phone', tel?`<a href="tel:${esc(tel)}">${esc(c.phone)}</a> · <a href="https://wa.me/${esc(tel.replace(/^\+/,''))}" target="_blank" rel="noopener">WhatsApp</a>`:'')}
+      ${row('Email', c.email?`<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>`:'')}
+      ${row('Date', esc(fmtLong(d.eventDate))+(d.eventTime?' · '+esc(d.eventTime):''))}${row('Venue', esc(d.location||''))}
+      ${row('Service', esc(it.desc||d.catName))}${row('Payment', esc(bkPay(d)))}${row('Notes', esc(d.notes||'').replace(/\n/g,'<br>'))}</div>`;
+}
+
 /* ---------- overlays ---------- */
-function delDocDb(d){ S.docs = S.docs.filter(x=>x.id!==d.id); if(db) return db.collection('docs').doc(d.id).delete().catch(writeFail); return Promise.resolve(); }
+function delDocDb(d){ S.docs = S.docs.filter(x=>x.id!==d.id); S.bookings = S.bookings.filter(x=>x.id!==d.id); if(db) return db.collection(colOf(d)).doc(d.id).delete().catch(writeFail); return Promise.resolve(); }
 async function gRemove(d){ if(!(d.gcal && d.gcal.id) || !mcpRef) return; try{ await mcpRef.callTool(GCAL, 'delete_event', {eventId:d.gcal.id, calendarId:d.gcal.cal||'primary'}); }catch(_){ /* already gone in Google */ } }
 function editDatesSheet(d){
   sheet(`<h2>Edit dates · ${esc(d.number)}</h2>
@@ -1574,14 +1659,14 @@ let fitT; window.addEventListener('resize',()=>{ clearTimeout(fitT); fitT=setTim
 if(document.fonts && document.fonts.ready) document.fonts.ready.then(()=>fitPapers());
 function render(){
   navHTML();
-  const v = {home:vHome, cal:vCal, docs:vDocs, clients:vClients, catalog:vCatalog, new:vNew, doc:vDoc, edit:vEdit}[route.view] || vHome;
+  const v = {home:vHome, cal:vCal, docs:vDocs, clients:vClients, catalog:vCatalog, new:vNew, doc:vDoc, edit:vEdit, booking:vBkForm}[route.view] || vHome;
   const m=$('#main'); m.innerHTML = v(); m.classList.remove('view'); void m.offsetWidth; m.classList.add('view'); fitPapers(m);
 }
 function softRender(){
   const a = document.activeElement;
   if(a && /INPUT|SELECT|TEXTAREA/.test(a.tagName) && !(route.view==='edit' && a.tagName==='SELECT')) return; // don't interrupt typing
   if($('#layer').innerHTML) return;
-  const y = window.scrollY; navHTML(); const v = {home:vHome, cal:vCal, docs:vDocs, clients:vClients, catalog:vCatalog, new:vNew, doc:vDoc, edit:vEdit}[route.view] || vHome; $('#main').innerHTML = v(); fitPapers($('#main')); window.scrollTo(0,y);
+  const y = window.scrollY; navHTML(); const v = {home:vHome, cal:vCal, docs:vDocs, clients:vClients, catalog:vCatalog, new:vNew, doc:vDoc, edit:vEdit, booking:vBkForm}[route.view] || vHome; $('#main').innerHTML = v(); fitPapers($('#main')); window.scrollTo(0,y);
 }
 const PREFIX = {quote:'QUO-',invoice:'INV-',receipt:'REC-'};
 const engNum = n => String(n||'').replace(/^COT-/,'QUO-').replace(/^FAC-/,'INV-');
@@ -1609,7 +1694,14 @@ document.addEventListener('click', async e=>{
   if(t.dataset.payfor){ return paySheet(docById(t.dataset.payfor)); }
   const a = t.dataset.act; const cur = route.view==='doc' ? docById(route.id) : null;
   switch(a){
-    case 'newPick': sheet(`<h2>What do you want to make?</h2><button class="choice" data-go="new" data-kind="quote"><b>Quotation</b><span class="sub">Prices for the client to accept</span></button><button class="choice" data-go="new" data-kind="invoice"><b>Invoice</b><span class="sub">Client already agreed, skip the quotation</span></button><button class="choice" data-act="pkgNew"><b>Service or package</b><span class="sub">Add to your price list</span></button><button class="btn ghost" data-go="catalog">See services &amp; prices</button><button class="btn ghost" data-act="closeOv2">Cancel</button>`); break;
+    case 'newPick': sheet(`<h2>What do you want to make?</h2><button class="choice" data-go="new" data-kind="quote"><b>Quotation</b><span class="sub">Prices for the client to accept</span></button><button class="choice" data-go="new" data-kind="invoice"><b>Invoice</b><span class="sub">Client already agreed, skip the quotation</span></button><button class="choice" data-act="bkNew"><b>Booking only</b><span class="sub">Just the calendar, no quotation or invoice</span></button><button class="choice" data-act="pkgNew"><b>Service or package</b><span class="sub">Add to your price list</span></button><button class="btn ghost" data-go="catalog">See services &amp; prices</button><button class="btn ghost" data-act="closeOv2">Cancel</button>`); break;
+    case 'bkNew': closeSheet(); startBooking(); break;
+    case 'bkEdit': startBooking(cur); break;
+    case 'bkCancel': { const id=B&&B.id; B=null; if(id) go('doc',{id}); else go('cal'); break; }
+    case 'bkSet': { B[t.dataset.f]=t.dataset.v; if(t.dataset.f==='dept' && B.pkg && !findPkg(B.dept,B.pkg).p){ B.pkg=''; B.price=''; } const y=window.scrollY; render(); window.scrollTo(0,y); break; }
+    case 'bkSave': bkSave(); break;
+    case 'bkDel': sheet.doc=cur; confirmSheet('Delete this booking?', `This can’t be undone. It leaves the calendar${cur.gcal&&cur.gcal.id?' and Google Calendar':''}.`, 'bkDelYes', 'Delete'); break;
+    case 'bkDelYes': { const d=sheet.doc; closeSheet(); await gRemove(d); await delDocDb(d); toast('Booking deleted'); go('cal'); break; }
     case 'pkgNew': openPkgNew(t.dataset.dept, t.dataset.cat, false); break;
     case 'catNew': openPkgNew(t.dataset.dept, '', true); break;
     case 'pkgEdit': openPkgEdit(t.dataset.dept, t.dataset.id); break;
@@ -1660,6 +1752,8 @@ document.addEventListener('click', async e=>{
       if(d.type==='invoice' && d.fromId){ const q=docById(d.fromId); if(q && q.status==='invoiced'){ q.status='accepted'; saveDoc(q); } }
       toast(`${d.number} deleted`); go(d.type==='receipt'?'doc':'docs', d.type==='receipt'?{id:d.invoiceId}:undefined); break; }
     case 'delClient': { const c=S.clients.find(x=>x.id===t.dataset.id); if(!c) break; const n=S.docs.filter(d=>d.clientId===c.id).length; sheet.client=c;
+      const nb=S.bookings.filter(d=>d.clientId===c.id).length;
+      if(!n && nb){ sheet(`<h2>Can’t delete ${esc(c.name)} yet</h2><p class="sub" style="margin:0">${esc(c.name)} has ${nb} booking${nb>1?'s':''} on the calendar. Delete ${nb>1?'those':'it'} first, then delete the client.</p><button class="btn ghost" data-act="closeOv2">OK</button>`); break; }
       if(n){ sheet(`<h2>Can’t delete ${esc(c.name)} yet</h2><p class="sub" style="margin:0">${esc(c.name)} has ${n} document${n>1?'s':''}. Delete those first, then delete the client.</p><button class="btn ghost" data-act="closeOv2">OK</button>`); break; }
       confirmSheet(`Delete ${esc(c.name)}?`, 'This can’t be undone.', 'delClientYes', 'Delete client'); break; }
     case 'delClientYes': { const c=sheet.client; closeSheet(); S.clients=S.clients.filter(x=>x.id!==c.id); if(db) db.collection('clients').doc(c.id).delete().catch(writeFail); toast(`${c.name} deleted`); render(); break; }
@@ -1685,9 +1779,10 @@ document.addEventListener('click', async e=>{
   }
 });
 function selectMsg(){ const el=$('#msgtext'); const r=document.createRange(); r.selectNodeContents(el); const s=getSelection(); s.removeAllRanges(); s.addRange(r); toast('Text selected. Copy it from here.'); }
-document.addEventListener('change', e=>{ const t=e.target; if(t.id==='f-cat' && F){ fRead(); if(t.value==='__new'){ F.newCat=true; formSheet(); } return; } if(!(E && route.view==='edit')) return; if(t.id==='ed-add'){ eAdd(t.value); } if(t.id==='ed-client'){ E.clientId=t.value; } if(t.id==='ed-gst'){ E.gst=t.checked; eRefresh(); } if(t.type==='date'||t.type==='time'){ const map={'ed-date':'date','ed-ev':'eventDate','ed-time':'eventTime'}; if(map[t.id]) E[map[t.id]]=t.value; } });
+document.addEventListener('change', e=>{ const t=e.target; if(t.dataset.b){ bkField(t); return; } if(t.id==='f-cat' && F){ fRead(); if(t.value==='__new'){ F.newCat=true; formSheet(); } return; } if(!(E && route.view==='edit')) return; if(t.id==='ed-add'){ eAdd(t.value); } if(t.id==='ed-client'){ E.clientId=t.value; } if(t.id==='ed-gst'){ E.gst=t.checked; eRefresh(); } if(t.type==='date'||t.type==='time'){ const map={'ed-date':'date','ed-ev':'eventDate','ed-time':'eventTime'}; if(map[t.id]) E[map[t.id]]=t.value; } });
 document.addEventListener('input', e=>{
   const t=e.target;
+  if(t.dataset.b && t.tagName!=='SELECT') bkField(t);
   if(E && route.view==='edit'){
     if(t.dataset.ei!==undefined){ const it=E.items[+t.dataset.ei]; const f=t.dataset.ef; if(it){ it[f] = (f==='qty'||f==='price') ? t.value.replace(/[^\d.]/g,'') : t.value; } eRefresh(); }
     const map={'ed-name':'eventName','ed-loc':'location','ed-date':'date','ed-ev':'eventDate','ed-time':'eventTime'}; if(map[t.id]) E[map[t.id]]=t.value;
@@ -1710,7 +1805,8 @@ function hideSplash(){ if(splashGone) return; splashGone = true; const s=$('#spl
 setTimeout(hideSplash, 3500);
 (function waitSync(){ if(S.sync.state!=='connecting') hideSplash(); else setTimeout(waitSync, 150); })();
 window.__ariasToast = toast;
-window.addEventListener('online', ()=>{ setTimeout(()=>{ S.docs.filter(d=>d.gcalPending && d.eventDate).forEach(d=>gSync(d, true)); }, 4000); });
+window.addEventListener('online', ()=>{ setTimeout(()=>{ gFlush(); }, 4000); });
+setTimeout(gFlush, 8000);
 connectDb();
 connectSheet();
 })();
